@@ -198,7 +198,12 @@ assert.equal(missingComparison.referenceComparison.facts[0].matches, null);
 
 // Server-side final_report checkpoint verification binds the comparison to pinned inputs and run outputs.
 {
-  let acknowledged = false;
+  let checkpointAvailable = true;
+  let checkpointReads = 0;
+  let acknowledgementCount = 0;
+  let failStage = true;
+  let failFinish = true;
+  let pendingComparison = null;
   let runState = 'ready_for_delivery';
   let cleanupStatus = null;
   const verifiedSuiteId = randomUUID();
@@ -207,7 +212,18 @@ assert.equal(missingComparison.referenceComparison.facts[0].matches, null);
     result: {
       meta: {
         run_id: verifiedRunId,
-        run_trace: { input_manifest: [{ source_hash: 'sha256_fixture-hash' }] },
+        run_trace: {
+          input_manifest: [{ source_hash: 'sha256_fixture-hash' }],
+          acquisition_gap_passes: [{
+            domain_id: 'F', recovery_source: 'local_fallback', criterion_ids: ['antipattern.F5'],
+            selected_chunk_ids: ['fixture-chunk'],
+            recovery_bindings: [{ criterion_id: 'antipattern.F5', chunk_id: 'fixture-chunk' }],
+          }],
+          evidence_paths: [{
+            stream: 'antipattern', criterion_id: 'F5', chunk_id: 'fixture-chunk',
+            assessment_status: 'assessed', evidence_check_status: 'supported',
+          }],
+        },
       },
       phase_2_validation: {
         assessment_sufficiency: { decision: 'PASS' },
@@ -231,11 +247,27 @@ assert.equal(missingComparison.referenceComparison.facts[0].matches, null);
   const verifiedHandler = goldenStandardSuiteHandler({
     store: {
       async read(id) { return id === verifiedSuiteId ? verifiedState : null; },
+      async deliveryComparison() { return pendingComparison; },
+      async stageComparison(_id, _ordinal, _runId, compact) {
+        if (failStage) {
+          failStage = false;
+          throw new Error('disposable staged write failure');
+        }
+        if (pendingComparison) return JSON.stringify(pendingComparison) === JSON.stringify(compact);
+        pendingComparison = structuredClone(compact);
+        return true;
+      },
       async finish(_id, _ordinal, _runId, compact, storedSummary) {
         if (verifiedState.attempts[0].state === 'delivered') {
           return JSON.stringify(verifiedState.attempts[0].comparison) === JSON.stringify(compact);
         }
-        verifiedState.attempts[0].comparison = compact;
+        if (JSON.stringify(pendingComparison) !== JSON.stringify(compact)) return false;
+        if (failFinish) {
+          failFinish = false;
+          throw new Error('disposable final write failure');
+        }
+        verifiedState.attempts[0].comparison = pendingComparison;
+        pendingComparison = null;
         verifiedState.attempts[0].summary = storedSummary;
         verifiedState.attempts[0].state = 'delivered';
         return true;
@@ -245,9 +277,11 @@ assert.equal(missingComparison.referenceComparison.facts[0].matches, null);
       async transition() {},
       async acknowledgeDelivery(id) {
         assert.equal(id, verifiedRunId);
-        acknowledged = true;
+        assert.ok(pendingComparison?.referenceComparison.measurementsVerified);
+        acknowledgementCount++;
         runState = 'completed';
-        cleanupStatus = 'verified';
+        checkpointAvailable = false;
+        cleanupStatus = acknowledgementCount === 1 ? 'retryable_failure' : 'verified';
         return { run_id: id, state: runState, cleanup_status: cleanupStatus };
       },
     },
@@ -258,7 +292,7 @@ assert.equal(missingComparison.referenceComparison.facts[0].matches, null);
       },
     },
     redis: {
-      async getCheckpoint() { return checkpointPayload; },
+      async getCheckpoint() { checkpointReads++; return checkpointAvailable ? checkpointPayload : null; },
     },
     readRouting: () => routing,
     readBuild: () => null,
@@ -286,20 +320,37 @@ assert.equal(missingComparison.referenceComparison.facts[0].matches, null);
   });
   assert.equal(mismatchRes.statusCode, 409);
   assert.equal(mismatchRes.body.reason, 'GOLDEN_STANDARD_OBSERVATION_MISMATCH');
-  assert.equal(acknowledged, false);
+  assert.equal(acknowledgementCount, 0);
 
-  const okRes = await callVerified({
-    action: 'finish',
-    suiteId: verifiedSuiteId,
-    ordinal: 0,
-    runId: verifiedRunId,
-    observation,
-    summary,
-  });
-  assert.equal(okRes.statusCode, 200);
-  assert.equal(acknowledged, true);
+  const delivery = { action: 'finish', suiteId: verifiedSuiteId, ordinal: 0, runId: verifiedRunId, observation, summary };
+  assert.equal((await callVerified(delivery)).statusCode, 503, 'Failed staging must leave the checkpoint intact');
+  assert.equal(acknowledgementCount, 0);
+  assert.equal(checkpointAvailable, true);
+
+  assert.equal((await callVerified(delivery)).body.reason, 'GOLDEN_STANDARD_CLEANUP_PENDING');
+  assert.equal(acknowledgementCount, 1);
+  assert.equal(checkpointAvailable, false);
+  assert.ok(pendingComparison);
+  assert.equal(verifiedState.attempts[0].comparison, null);
+  const changed = { ...delivery, observation: { ...observation, numbers: [241, ...observation.numbers.slice(1)] } };
+  assert.equal((await callVerified(changed)).statusCode, 409, 'A different observation cannot resume cleanup using the staged comparison');
+  assert.equal(acknowledgementCount, 1);
+
+  assert.equal((await callVerified(delivery)).statusCode, 503, 'Final write can fail after verified cleanup');
+  assert.equal(acknowledgementCount, 2);
+  assert.equal(cleanupStatus, 'verified');
+  assert.ok(pendingComparison);
+  assert.equal(verifiedState.attempts[0].comparison, null);
+  assert.equal((await callVerified(changed)).statusCode, 409, 'A different observation cannot finalize the staged comparison');
+
+  assert.equal((await callVerified(delivery)).statusCode, 200);
+  assert.equal(acknowledgementCount, 2);
+  assert.equal(checkpointReads, 3, 'Retries after stage commit must not need the Redis checkpoint');
+  assert.equal(pendingComparison, null);
   assert.equal(verifiedState.attempts[0].comparison.serverVerified, true);
-
+  assert.deepEqual(verifiedState.attempts[0].comparison.gapRecovery, [
+    { domain: 'F', source: 'fallback', criteria: ['antipattern.F5'] },
+  ]);
   const comparison = verifiedState.attempts[0].comparison.referenceComparison;
   assert.equal(comparison.measurementsVerified, true);
   assert.equal(verifiedState.attempts[0].comparison.assessed, 31);

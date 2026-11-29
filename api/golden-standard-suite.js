@@ -113,16 +113,28 @@ function validFailure(failure) {
     && typeof failure.timedOut === 'boolean';
 }
 
-async function verifyRunAgainstFinalReport({ repository, redis, runId, inputs, observation, existingServerVerified }) {
+async function verifyRunAgainstFinalReport({ repository, redis, runId, inputs, observation, loadComparison }) {
   if (!repository) return { ok: true, serverVerified: undefined };
   const run = await repository.getRun?.(runId);
   if (!run) return { ok: false, reason: 'RUN_NOT_FOUND' };
+
+  const resume = savedComparison => ({
+    ok: true, serverVerified: savedComparison.serverVerified, savedComparison,
+    needsAcknowledge: run.state === 'ready_for_delivery' || run.cleanup_status !== 'verified',
+  });
+  const savedComparison = await loadComparison();
+  if (savedComparison && ['ready_for_delivery', 'completed'].includes(run.state)) return resume(savedComparison);
 
   if (run.state === 'ready_for_delivery' && redis && repository.listCheckpoints) {
     const checkpoints = await repository.listCheckpoints(runId);
     const finalCheckpoint = [...checkpoints].reverse().find(cp => cp.kind === 'final_report' && cp.state === 'available');
     if (finalCheckpoint) {
       const raw = await redis.getCheckpoint(runId, finalCheckpoint.checkpoint_id);
+      if (!raw) {
+        // A concurrent finish may already have staged the comparison and cleared Redis.
+        const staged = await loadComparison();
+        if (staged) return resume(staged);
+      }
       if (!raw || sha256Hex(raw) !== finalCheckpoint.payload_hash) {
         return { ok: false, reason: 'GOLDEN_STANDARD_CHECKPOINT_UNAVAILABLE' };
       }
@@ -149,7 +161,8 @@ async function verifyRunAgainstFinalReport({ repository, redis, runId, inputs, o
         recoveredCriteria: verifiedGoldenGapRecovery(result, reportMeasurements.resolvedCriteria),
       };
     }
-    return { ok: true, serverVerified: existingServerVerified, needsAcknowledge: true };
+    const staged = await loadComparison();
+    return staged ? resume(staged) : { ok: true, needsAcknowledge: true };
   }
 
   if (run.state === 'completed' && run.cleanup_status === 'verified') {
@@ -162,7 +175,7 @@ async function verifyRunAgainstFinalReport({ repository, redis, runId, inputs, o
         return { ok: false, reason: 'GOLDEN_STANDARD_OBSERVATION_MISMATCH' };
       }
     }
-    return { ok: true, serverVerified: existingServerVerified, needsAcknowledge: false };
+    return { ok: true, needsAcknowledge: false };
   }
 
   return { ok: false, reason: 'GOLDEN_STANDARD_CLEANUP_PENDING' };
@@ -297,7 +310,7 @@ export function goldenStandardSuiteHandler({
           runId,
           inputs,
           observation,
-          existingServerVerified: attempt.comparison?.serverVerified,
+          loadComparison: () => attempt.comparison ?? store.deliveryComparison(suiteId, ordinal, runId),
         });
         if (!verification.ok) {
           workerOperationalLog('warn', 'golden_standard_event', {
@@ -310,19 +323,18 @@ export function goldenStandardSuiteHandler({
           });
           return conflict(verification.reason);
         }
+        const savedComparison = verification.savedComparison ?? attempt.comparison;
         const { compact, reviewCard } = compareSuiteCase(attempt.case_id, card, sha256, observation, {
           serverVerified: verification.serverVerified,
           reportMeasurements: verification.reportMeasurements,
-          storedReferenceComparison: attempt.comparison?.referenceComparison,
-          legacyDelivery: attempt.state === 'delivered' && !attempt.comparison?.referenceComparison,
+          storedReferenceComparison: savedComparison?.referenceComparison,
+          legacyDelivery: !!savedComparison && !savedComparison.referenceComparison,
         });
-        // A delivered retry must preserve the exact comparison written before checkpoint cleanup.
-        if (attempt.state !== 'delivered') {
-          compact.gapRecovery = verification.recoveredCriteria ?? null;
-        } else if (Object.hasOwn(attempt.comparison ?? {}, 'gapRecovery')) {
-          compact.gapRecovery = attempt.comparison.gapRecovery;
-        }
+        if (!savedComparison) compact.gapRecovery = verification.recoveredCriteria ?? null;
+        else if (Object.hasOwn(savedComparison, 'gapRecovery')) compact.gapRecovery = savedComparison.gapRecovery;
         if (verification.needsAcknowledge && lifecycle?.acknowledgeDelivery) {
+          // Commit before acknowledgement can remove the checkpoint. Only an identical retry can reuse this stage.
+          if (!await store.stageComparison(suiteId, ordinal, runId, compact)) return conflict();
           const acknowledged = await lifecycle.acknowledgeDelivery(runId);
           if (acknowledged?.cleanup_status !== 'verified') {
             return res.status(503).json({ error: 'GOLDEN_STANDARD_UNAVAILABLE', reason: 'GOLDEN_STANDARD_CLEANUP_PENDING' });
