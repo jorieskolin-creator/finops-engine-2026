@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { initializeInfrastructure } from '../lib/infrastructure.js';
+import { GapRecoveryRepository } from '../lib/gapRecoveryRepository.js';
 import { GoldenStandardSuiteRepository } from '../lib/goldenStandardSuiteRepository.js';
 import { RunLifecycleService } from '../lib/runLifecycleService.js';
 import {
@@ -295,6 +296,27 @@ try {
   assert.equal(closed.attempts[1].failure.code, 'GOLDEN_STANDARD_BLOB_NOT_FOUND');
   assert.equal(closed.attempts[0].review.dispositions.diagnosis, 'Supported');
   assert.deepEqual(await suites.cancel(suiteId), []);
+  const recovery = new GapRecoveryRepository(repository.db);
+  const gapSnapshot = { schemaVersion: 1, acquisition: 'interrupted', openingOutcome: null, domains: [{
+    domain: 'C', triggers: 1, candidates: 2, aiMatches: null, fallbackMatches: null,
+    aiAdmitted: 0, fallbackAdmitted: 0, outcome: 'interrupted', targetedCriteria: ['maturity.C2'],
+  }] };
+  const ordinary = await repository.createRun();
+  assert.equal(await recovery.record(ordinary.run_id, gapSnapshot, null), true);
+  assert.equal(await recovery.record(ordinary.run_id, gapSnapshot, null), true, 'Recovery snapshot retry is idempotent');
+  assert.equal(await recovery.record(ordinary.run_id, { ...gapSnapshot, domains: [{ ...gapSnapshot.domains[0], candidates: 3 }] }, null), false);
+  assert.equal(await recovery.record(ordinary.run_id, { ...gapSnapshot, openingOutcome: 'unverified' }, null), false);
+  assert.equal(await recovery.record(retrieval.run_id, { ...gapSnapshot, openingOutcome: 'unverified' }, null), true);
+  assert.equal(await recovery.record(second.run_id, gapSnapshot, null), true, 'Failed Golden attempts retain recovery after cleanup');
+  const byId = async (cohort, id) => (await recovery.history(cohort)).runs.find(row => row.run_id === id);
+  assert.deepEqual((await byId('assessment', ordinary.run_id)).snapshot.domains[0].targetedCriteria, []);
+  assert.equal((await byId('opening', retrieval.run_id)).snapshot.openingOutcome, 'unverified');
+  assert.deepEqual((await byId('golden', second.run_id)).snapshot.domains[0].targetedCriteria, ['maturity.C2']);
+  assert.equal(await byId('assessment', second.run_id), undefined);
+  await repository.db.query("UPDATE runs SET state='failed', metadata_expires_at=clock_timestamp()-interval '1 day' WHERE run_id=$1", [ordinary.run_id]);
+  assert.equal(await byId('assessment', ordinary.run_id), undefined);
+  await repository.pruneMetadata();
+  assert.equal((await repository.db.query('SELECT 1 FROM run_gap_recovery WHERE run_id=$1', [ordinary.run_id])).rowCount, 0);
   await repository.db.query('DELETE FROM golden_standard_suites WHERE suite_id=$1', [suiteId]);
 
   console.log('infrastructure integration tests passed');
