@@ -110,14 +110,20 @@ export const retrieveAcquisitionGaps = async (
   packets: Record<string, RoutedSourcePacket>,
   plans: Map<string, DomainGapPlan>,
   ctx: RunContext,
+  telemetry?: {
+    trigger(domain: string, criteria: string[], candidateCount: number): void;
+    finish(pass: AcquisitionGapPassTrace): void;
+  },
 ): Promise<{ registry: SourceRegistry; packets: Record<string, RoutedSourcePacket>; passes: AcquisitionGapPassTrace[] }> => {
   const passes: AcquisitionGapPassTrace[] = [];
   const updatedPackets = { ...packets };
   let updatedRegistry = registry;
   for (const [domain, plan] of plans) {
     const request: EvidenceGapRequest = { schema_version: 'finops_evidence_gap_input_v1', domain_id: domain, round: 2, gaps: plan.gaps };
-    const result = await analyzeEvidenceGaps(request, ctx);
+    const criterionIds = plan.gaps.map(gap => gap.criterion_id);
     const candidateIds = new Set([...plan.leads.values()].flatMap(leads => leads.map(lead => lead.chunkId)));
+    telemetry?.trigger(domain, criterionIds, candidateIds.size);
+    const result = await analyzeEvidenceGaps(request, ctx);
     const tryAdmission = (matches: ReadonlyMap<string, string>) => {
       const withNewRoutes = (ids: ReadonlySet<string>): SourceRegistry => ({
         ...updatedRegistry,
@@ -149,13 +155,20 @@ export const retrieveAcquisitionGaps = async (
       ? findCorroboratedMatches(plan, id => plan.fallbackTerms.get(id) ?? []) : undefined;
     const localSelected = localMatches ? tryAdmission(localMatches) : [];
     const selected = modelSelected.length ? modelSelected : localSelected;
-    passes.push({
-      domain_id: domain, round: 2, criterion_ids: plan.gaps.map(gap => gap.criterion_id),
+    const selectedMatches = modelSelected.length ? modelMatches : localMatches;
+    const pass: AcquisitionGapPassTrace = {
+      domain_id: domain, round: 2, criterion_ids: criterionIds,
       candidate_count: candidateIds.size, selected_chunk_ids: selected, model_used: result.model_used,
       model_match_count: modelMatches?.size, local_match_count: localMatches?.size,
       recovery_source: modelSelected.length ? 'model' : localSelected.length ? 'local_fallback' : undefined,
+      recovery_bindings: selected.flatMap(chunk_id => {
+        const criterion_id = selectedMatches?.get(chunk_id);
+        return criterion_id ? [{ criterion_id, chunk_id }] : [];
+      }),
       outcome: selected.length > 0 ? 'NEW_EVIDENCE_SELECTED' : result.failed ? 'PLANNER_UNAVAILABLE' : 'NO_ELIGIBLE_GAIN',
-    });
+    };
+    passes.push(pass);
+    telemetry?.finish(pass);
   }
   // An added route can change another packet's routed-domain metadata.
   if (updatedRegistry !== registry) {

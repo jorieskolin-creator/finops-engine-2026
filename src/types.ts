@@ -1050,6 +1050,7 @@ export interface AcquisitionGapPassTrace {
   model_match_count?: number;
   local_match_count?: number;
   recovery_source?: 'model' | 'local_fallback';
+  recovery_bindings?: Array<{ criterion_id: string; chunk_id: string }>;
 }
 
 export interface BoundedRetrievalTrace {

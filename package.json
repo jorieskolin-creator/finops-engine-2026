@@ -71,7 +71,8 @@
     "preview": "vite preview",
     "start": "node server.js",
     "test:clear-block-verification": "node scripts/test-clear-block-verification.mjs",
-    "test:golden-standard-suite": "node scripts/test-golden-standard-suite.mjs"
+    "test:golden-standard-suite": "node scripts/test-golden-standard-suite.mjs",
+    "test:gap-recovery": "node scripts/test-gap-recovery.mjs"
   },
   "engines": {
     "node": ">=18"

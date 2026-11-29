@@ -8,6 +8,7 @@ import { resolveModelRouting } from '../lib/modelRoutingPolicy.js';
 import { RunLifecycleService } from '../lib/runLifecycleService.js';
 import { GoldenStandardSuiteRepository } from '../lib/goldenStandardSuiteRepository.js';
 import { compareSuiteCase, numericChecks } from '../lib/goldenStandardSuiteComparison.js';
+import { verifiedGoldenGapRecovery } from '../lib/gapRecoveryContract.js';
 import { readReportMeasurements } from '../lib/goldenStandardReferenceComparison.js';
 import { workerOperationalLog } from '../lib/workerOperationalLog.js';
 
@@ -142,9 +143,10 @@ async function verifyRunAgainstFinalReport({ repository, redis, runId, inputs, o
         || actualAssessed !== observation.assessed) {
         return { ok: false, reason: 'GOLDEN_STANDARD_OBSERVATION_MISMATCH' };
       }
+      const reportMeasurements = readReportMeasurements(result, actualAssessed);
       return {
-        ok: true, serverVerified: true, needsAcknowledge: true,
-        reportMeasurements: readReportMeasurements(result, actualAssessed),
+        ok: true, serverVerified: true, needsAcknowledge: true, reportMeasurements,
+        recoveredCriteria: verifiedGoldenGapRecovery(result, reportMeasurements.resolvedCriteria),
       };
     }
     return { ok: true, serverVerified: existingServerVerified, needsAcknowledge: true };
@@ -314,6 +316,12 @@ export function goldenStandardSuiteHandler({
           storedReferenceComparison: attempt.comparison?.referenceComparison,
           legacyDelivery: attempt.state === 'delivered' && !attempt.comparison?.referenceComparison,
         });
+        // A delivered retry must preserve the exact comparison written before checkpoint cleanup.
+        if (attempt.state !== 'delivered') {
+          compact.gapRecovery = verification.recoveredCriteria ?? null;
+        } else if (Object.hasOwn(attempt.comparison ?? {}, 'gapRecovery')) {
+          compact.gapRecovery = attempt.comparison.gapRecovery;
+        }
         if (verification.needsAcknowledge && lifecycle?.acknowledgeDelivery) {
           const acknowledged = await lifecycle.acknowledgeDelivery(runId);
           if (acknowledged?.cleanup_status !== 'verified') {
