@@ -19,6 +19,7 @@ import {
   type SuiteReport,
 } from '../monitoring/goldenStandardSuite';
 import { ClearBlockReview } from './ClearBlockGoldenStandard';
+import { GoldenStandardRunCharts } from './GoldenStandardRunCharts';
 
 const reportStorage = 'finops:golden-standard:latest-reports:v1';
 const maxCachedSessionReports = 15;
@@ -543,6 +544,7 @@ export function GoldenStandardSuite({ deepMode }: { deepMode: boolean }) {
           onClick={() => void cancel()}>Cancel active test</button>}
         <button type="button" className="finops-button" disabled={loading || busy || cancelling || reviewing}
           onClick={() => void refresh()}>Refresh history</button>
+        <GoldenStandardRunCharts />
       </div>
       <div className="mt-2 space-y-1 text-finops-muted" role="status">
         {message && <p className="font-medium text-finops-ink">{message}</p>}

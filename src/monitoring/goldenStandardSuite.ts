@@ -96,6 +96,13 @@ async function request<T>(path = '', init: RequestInit = {}): Promise<T> {
   return response.json();
 }
 export const loadSuiteHistory = () => request<Suite[]>();
+export type ChartAttempt = Omit<SuiteAttempt, 'cleanup_status' | 'summary' | 'review'>;
+export type ChartSuite = Pick<Suite, 'suite_id' | 'state' | 'configuration' | 'created_at'> & { attempts: ChartAttempt[] };
+export type ChartHistoryPage = { suites: ChartSuite[]; nextCursor: string | null };
+export const loadChartHistory = (before?: string) => request<ChartHistoryPage>(
+  '?' + new URLSearchParams(before ? { view: 'charts', before } : { view: 'charts' }),
+);
+
 export function suiteCommand<T>(action: string, suiteId: string, fields: Record<string, unknown> = {}) {
   return request<T>('', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, suiteId, ...fields }) });

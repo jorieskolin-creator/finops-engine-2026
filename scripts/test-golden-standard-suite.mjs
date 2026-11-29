@@ -26,6 +26,9 @@ const card = {
 };
 let active;
 const store = {
+  async chartHistory(before) {
+    return { suites: [], nextCursor: before };
+  },
   async start(id, configuration, selected, repetitions) {
     recorded.push({ id, selected, repetitions });
     active = { suite_id: id, configuration, attempts: [{ case_id: caseId, ordinal: 0, run_id: runId }] };
@@ -78,6 +81,11 @@ assert.equal((await request('POST', start)).statusCode, 201);
 assert.deepEqual(recorded[0].selected, Object.keys(cases));
 assert.equal(recorded[0].repetitions, 3);
 assert.equal((await request('GET', null, { query: { caseId, input: '../reference' } })).statusCode, 400);
+assert.equal((await request('GET', null, { query: { view: 'charts' }, authorized: false })).statusCode, 401);
+assert.equal((await request('GET', null, { query: { view: 'charts', before: 'invalid' } })).statusCode, 400);
+assert.equal((await request('GET', null, { query: { view: 'charts', caseId } })).statusCode, 400);
+assert.deepEqual((await request('GET', null, { query: { view: 'charts' } })).body, { suites: [], nextCursor: null });
+assert.deepEqual((await request('GET', null, { query: { view: 'charts', before: suiteId } })).body, { suites: [], nextCursor: suiteId });
 const metadata = await request('GET', null, { query: { caseId } });
 assert.ok(metadata.body.files.length);
 assert.doesNotMatch(JSON.stringify(metadata.body), /Private card expectation/);
@@ -320,4 +328,37 @@ changedModels.attempts[0].comparison.usage.models = ['fallback'];
 const changedKnowledge = structuredClone(passed);
 changedKnowledge.attempts[0].comparison.kbHash = 'other KB';
 assert.deepEqual(repeatability([passed, changedModels, changedKnowledge], passed, passed.attempts[0]), { total: 1, matched: 1 });
+const { chartDensity, chartFact, chartGate, runChartRows } = await loadTypescript('../src/monitoring/goldenStandardRunCharts.ts');
+const current = {
+  ordinal: 0, state: 'delivered', started_at: '2026-11-28T10:01:00Z',
+  comparison: {
+    referenceApproved: false,
+    assessed: 2,
+    monitoring: { assessedCriteria: ['maturity.A1', 'antipattern.B2'] },
+    checks: [
+      { label: 'Billed cost in the supplied sample', expected: 'EUR 120.00', observed: 'EUR 112.00', matches: false },
+      { label: 'Workflow cost per completed task (EUR)', expected: 0.008, observed: 0.009, matches: false },
+      { label: 'Billing rows', expected: 4, observed: null, matches: null },
+      { label: 'Quality Gate', expected: 'BLOCK', observed: 'GO', matches: false },
+    ],
+  },
+};
+assert.deepEqual(chartDensity(current, 'all'), { count: 2, denominator: 60, percent: 3.3, resolved: ['maturity.A1', 'antipattern.B2'] });
+assert.deepEqual(chartDensity(current, 'A'), { count: 1, denominator: 10, percent: 10, resolved: ['maturity.A1'] });
+assert.deepEqual(chartDensity(current, 'C'), { count: 0, denominator: 10, percent: 0, resolved: [] });
+const legacy = { ...current, comparison: { ...current.comparison, monitoring: undefined } };
+assert.equal(chartDensity(legacy, 'F'), null);
+assert.equal(chartDensity(legacy, 'all').count, 2);
+const inconsistent = { ...current, comparison: { ...current.comparison, assessed: 3 } };
+assert.equal(chartDensity(inconsistent, 'A'), null);
+const incomplete = { ...current, ordinal: 1, state: 'incomplete', started_at: '2026-11-28T10:02:00Z' };
+assert.equal(chartDensity(incomplete, 'all'), null);
+assert.equal(chartFact(incomplete, 'Billing rows'), null);
+assert.deepEqual(chartFact(current, 'Billed cost in the supplied sample'), { expected: 120, observed: 112, difference: -8, matches: false });
+assert.equal(chartFact(current, 'Workflow cost per completed task (EUR)').difference, 0.001);
+assert.equal(chartFact(current, 'Billing rows').difference, null);
+assert.deepEqual(chartGate(current), { expected: 'BLOCK', observed: 'GO', approved: false });
+const intendedOnly = { ...current, comparison: { ...current.comparison, checks: [], expectedDecisions: { qualityGate: 'BLOCK' } } };
+assert.equal(chartGate(intendedOnly), null);
+assert.deepEqual(runChartRows([{ suite_id: 'suite', attempts: [incomplete, current] }]).map(row => row.key), ['suite:0', 'suite:1']);
 console.log('Golden Standard suite comparison, privacy, cancellation and repeatability tests passed.');
