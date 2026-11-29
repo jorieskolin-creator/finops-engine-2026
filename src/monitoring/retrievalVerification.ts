@@ -1,3 +1,4 @@
+import { recordGapRecovery, type OpeningOutcome } from './gapRecovery';
 import { acquireEvidence } from '../services/evidenceAcquisitionService';
 import { PipelineIntegrityError } from '../services/pipelineIntegrityService';
 import { clearStageTraces } from '../services/runTraceService';
@@ -86,7 +87,14 @@ async function verify(openingId: string): Promise<RetrievalVerificationResult> {
     : AbortSignal.abort(new DOMException('Retrieval deadline expired', 'TimeoutError'));
   try {
     signal.throwIfAborted();
-    evaluation = evaluate(await acquireEvidence(sources, { runId: run.run_id, retrievalSignal: signal }));
+    const acquisition = await acquireEvidence(sources, { runId: run.run_id, retrievalSignal: signal });
+    evaluation = evaluate(acquisition);
+    const outcomes: Partial<Record<Evaluation['reason'], OpeningOutcome>> = {
+      Verified: 'ai_recovered',
+      'Local fallback recovered': 'fallback_recovered',
+      'AI recovery failed': 'required_miss',
+    };
+    void recordGapRecovery(run.run_id, { ...acquisition.gapRecovery, openingOutcome: outcomes[evaluation.reason] ?? 'unverified' });
   } catch (error) {
     if (error instanceof PipelineIntegrityError) evaluation = { status: 'Fail', reason: 'Deterministic check failed' };
     else evaluation = { status: 'Incomplete', reason: 'Acquisition did not complete' };

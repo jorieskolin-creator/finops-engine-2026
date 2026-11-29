@@ -58,3 +58,13 @@ Implement in two tasks. The counter contract can be started independently of ref
 2. Add per-domain recovery trends with trigger and admission denominators. Give the opening fixture, full Golden Standard attempts and normal assessments distinct views. Link verified recovery to targeted criterion IDs when provenance supports it, and flag a required recovery miss and flag three comparable Golden runs that repeatedly depend on recovery for the same criterion. Use ordinary assessments to track recovery volume and yield by domain.
 
 Accept when AI success, fallback-only recovery, a triggered attempt with zero gain, a verified zero-trigger domain, and unavailable telemetry remain distinguishable. Validate that candidate counts are distinct from admitted chunks and that the monitoring payload contains no customer evidence or model query text.
+
+### Recovery history
+
+Open **Golden Standard → View run charts → AI Gap Analyzer recovery**. Start with the full Golden Standard cohort and select a case or domain. The opening retrieval check and normal assessments have their own selectable histories.
+
+The measurement is captured after the acquisition checks and before domain analysis. A trigger is one analyzer invocation for a domain. New chunks are counted once per domain after admission. Candidate matches appear in the run detail. If acquisition rejects the packet, recovered chunks do not count as admitted. Interrupted and historical attempts with missing data show unavailable observations. A confirmed no-trigger outcome records zero.
+
+PostgreSQL records the snapshot against the run ID and returns an existing identical snapshot on retry. Recovery counters follow the 90-day run metadata retention policy and survive transient checkpoint cleanup. Normal assessments retain domain counts and outcomes. Golden Standards and the opening fixture can retain catalog criterion IDs. Customer text, search terms, filenames and chunk IDs are excluded from the recovery snapshot.
+
+On a Golden Standard run, a verified recovery link requires a resolved targeted criterion and a supported final evidence path citing the newly admitted chunk. Three comparable runs with the same linked criterion generate a keyword review signal. Comparison uses the case, reference hash, build, routing, observed models, mode and knowledge base. A required criterion still missing after targeted retrieval draws attention when its reference is approved. The opening fixture also flags a missed required recovery.

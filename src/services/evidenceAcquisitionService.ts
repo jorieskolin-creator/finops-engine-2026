@@ -13,6 +13,7 @@ import { planGapRetrieval } from './gapAnalyzerService';
 import { buildEvidenceLaneStagePackets } from './evidenceStagePacketService';
 import { applyBoundedRetrieval } from './boundedRetrievalService';
 import { planAcquisitionGapQueries, retrieveAcquisitionGaps } from './acquisitionGapRetrievalService';
+import { recordGapRecovery, trackGapRecovery, type RecoverySnapshot } from '../monitoring/gapRecovery';
 import { sanitizeEvidenceSources } from './deterministicPrivacyService';
 
 // Both assessment and acquisition-only verification use this path. The caller owns
@@ -76,43 +77,58 @@ export const acquireEvidence = async (
   };
   const baseline = verifyAcquisition();
   const baselineEvidenceStagePackets = baseline.stagePackets;
-  const acquisitionGap = await retrieveAcquisitionGaps(sourceRegistry, sourcePackets, semanticPlans, context);
-  const changed = acquisitionGap.registry !== sourceRegistry;
-  const addedChunks = changed || boundedRetrieval.domains.some(domain => domain.passes.some(pass => pass.selected_chunk_ids.length > 0));
-  if (addedChunks) {
-    const recheck = sanitizeEvidenceSources(acquiredSources).decision;
-    if (recheck.decision === 'BLOCK' || recheck.redaction_count > 0) {
-      throw new Error('Deterministic privacy revalidation rejected the evidence set after bounded retrieval.');
+  const recoveryTracker = trackGapRecovery();
+  let acquisitionStatus: RecoverySnapshot['acquisition'] = 'interrupted';
+  let returned = false;
+  try {
+    const acquisitionGap = await retrieveAcquisitionGaps(sourceRegistry, sourcePackets, semanticPlans, context, recoveryTracker);
+    acquisitionStatus = 'rejected';
+    const changed = acquisitionGap.registry !== sourceRegistry;
+    const addedChunks = changed || boundedRetrieval.domains.some(domain => domain.passes.some(pass => pass.selected_chunk_ids.length > 0));
+    if (addedChunks) {
+      const recheck = sanitizeEvidenceSources(acquiredSources).decision;
+      if (recheck.decision === 'BLOCK' || recheck.redaction_count > 0) {
+        throw new Error('Deterministic privacy revalidation rejected the evidence set after bounded retrieval.');
+      }
+    }
+    if (changed) {
+      sourceRegistry = acquisitionGap.registry;
+      sourcePackets = acquisitionGap.packets;
+      derivedAnalyticalEvidence = deriveAllEvidenceSignals(acquiredSources, sourceRegistry).evidence;
+    }
+    const {
+      integrity: evidenceIntegrity,
+      status: sourceRegistryStatus,
+      stagePackets: evidenceStagePackets,
+      dlpScan,
+    } = changed ? verifyAcquisition() : baseline;
+
+    if (sourceRegistryStatus.acquisition_readiness.status !== 'BLOCKED') acquisitionStatus = 'complete';
+    const gapRecovery = recoveryTracker.snapshot(acquisitionStatus);
+    returned = true;
+    return {
+      acquiredSources,
+      baselineSourcePackets,
+      sourceRegistry,
+      sourcePackets,
+      privacy,
+      tableInspections,
+      derivedAnalyticalEvidence,
+      dataSignalCoverage,
+      gapPlan,
+      boundedRetrieval,
+      acquisitionGap,
+      gapRecovery,
+      baselineEvidenceStagePackets,
+      evidenceIntegrity,
+      sourceRegistryStatus,
+      evidenceStagePackets,
+      dlpScan,
+    };
+  } finally {
+    // The opening check records its fixture outcome with the same acquisition snapshot.
+    if (!context.retrievalSignal || !returned) {
+      void recordGapRecovery(context.runId, recoveryTracker.snapshot(acquisitionStatus));
     }
   }
-  if (changed) {
-    sourceRegistry = acquisitionGap.registry;
-    sourcePackets = acquisitionGap.packets;
-    derivedAnalyticalEvidence = deriveAllEvidenceSignals(acquiredSources, sourceRegistry).evidence;
-  }
-  const {
-    integrity: evidenceIntegrity,
-    status: sourceRegistryStatus,
-    stagePackets: evidenceStagePackets,
-    dlpScan,
-  } = changed ? verifyAcquisition() : baseline;
-
-  return {
-    acquiredSources,
-    baselineSourcePackets,
-    sourceRegistry,
-    sourcePackets,
-    privacy,
-    tableInspections,
-    derivedAnalyticalEvidence,
-    dataSignalCoverage,
-    gapPlan,
-    boundedRetrieval,
-    acquisitionGap,
-    baselineEvidenceStagePackets,
-    evidenceIntegrity,
-    sourceRegistryStatus,
-    evidenceStagePackets,
-    dlpScan,
-  };
 };

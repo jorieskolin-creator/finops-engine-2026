@@ -3,6 +3,7 @@ import { CartesianGrid, Legend, ReferenceLine, ResponsiveContainer, Scatter, Sca
 import { caseIds, caseNames, gaugeNames, loadChartHistory, type ChartHistoryPage, type GaugeMetric, type Selection } from '../monitoring/goldenStandardSuite';
 import { availableChartFacts, chartDensity, chartDomains, chartFact, chartGauge, chartGate, chartGates, criterionChanges, runChartRows, type ChartDomain } from '../monitoring/goldenStandardRunCharts';
 
+import { GapRecoveryCharts } from './GapRecoveryCharts';
 import { GoldenStandardReportEvidence } from './GoldenStandardReportEvidence';
 
 const caseColors = ['#75498a', '#a74d27', '#16705a', '#365989', '#64771f'];
@@ -276,6 +277,7 @@ function RunCharts() {
 export function GoldenStandardRunCharts() {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
+  const [view, setView] = useState<'results' | 'recovery'>('results');
 
   return <>
     <button type="button" className="finops-button" onClick={() => {
@@ -288,7 +290,15 @@ export function GoldenStandardRunCharts() {
         <h2 id="golden-run-charts-title" className="text-xl font-bold">Golden Standard run charts</h2>
         <form method="dialog"><button className="finops-button" type="submit">Close</button></form>
       </header>
-      {open && <RunCharts />}
+      {open && <>
+        <nav aria-label="Monitoring views" className="flex flex-wrap gap-2 px-4 pt-4 sm:px-6">
+          <button type="button" className={view === 'results' ? 'finops-primary' : 'finops-button'}
+            aria-pressed={view === 'results'} onClick={() => setView('results')}>Assessment results</button>
+          <button type="button" className={view === 'recovery' ? 'finops-primary' : 'finops-button'}
+            aria-pressed={view === 'recovery'} onClick={() => setView('recovery')}>AI Gap Analyzer recovery</button>
+        </nav>
+        {view === 'results' ? <RunCharts /> : <GapRecoveryCharts />}
+      </>}
     </dialog>
   </>;
 }
