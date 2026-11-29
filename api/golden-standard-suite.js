@@ -180,6 +180,10 @@ export function goldenStandardSuiteHandler({
       const query = req.query ?? {};
       const { caseId, input } = query;
       if (req.method === 'GET' && Object.keys(query).length === 0) return res.status(200).json(await store.history());
+      if (req.method === 'GET' && query.view === 'charts') {
+        if (!fields(query, ['view']) && (!fields(query, ['view', 'before']) || !uuid(query.before))) return invalid();
+        return res.status(200).json(await store.chartHistory(query.before ?? null));
+      }
       if (req.method === 'GET' && ids.includes(caseId)) {
         if (fields(query, ['caseId'])) {
           const fixture = loadCase(caseId);
