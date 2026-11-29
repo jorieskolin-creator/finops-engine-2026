@@ -1,36 +1,55 @@
 import { useEffect, useRef, useState } from 'react';
-import { CartesianGrid, Legend, ReferenceLine, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis } from 'recharts';
-import { caseIds, caseNames, gaugeNames, loadChartHistory, type ChartHistoryPage, type GaugeMetric, type Selection } from '../monitoring/goldenStandardSuite';
+import { CartesianGrid, ReferenceLine, ResponsiveContainer, Scatter, ScatterChart, Surface, Symbols, Tooltip, XAxis, YAxis } from 'recharts';
+import { caseIds, caseNames, gaugeNames, loadChartHistory, type ChartHistoryPage, type CaseId, type GaugeMetric, type Selection } from '../monitoring/goldenStandardSuite';
 import { availableChartFacts, chartDensity, chartDomains, chartFact, chartGauge, chartGate, chartGates, criterionChanges, runChartRows, type ChartDomain } from '../monitoring/goldenStandardRunCharts';
 
 import { GapRecoveryCharts } from './GapRecoveryCharts';
 import { GoldenStandardReportEvidence } from './GoldenStandardReportEvidence';
 
-const caseColors = ['#75498a', '#a74d27', '#16705a', '#365989', '#64771f'];
+type Marker = { color: string; shape: 'circle' | 'diamond' | 'square' | 'triangle' | 'cross' };
+const caseMarkers: Record<CaseId, Marker> = {
+  'clear-block': { color: '#a92549', shape: 'square' },
+  'near-block-conditional-go': { color: '#8a5100', shape: 'triangle' },
+  'clear-warn': { color: '#63399b', shape: 'diamond' },
+  'near-warn-conditional-go': { color: '#075d9f', shape: 'cross' },
+  'clear-go': { color: '#006451', shape: 'circle' },
+};
+const approvedMatch: Marker = { color: '#006451', shape: 'circle' };
+const approvedMismatch: Marker = { color: '#a92549', shape: 'diamond' };
+const candidateComparison: Marker = { color: '#52596b', shape: 'triangle' };
 const gateCells = 'border border-finops-line px-2 py-1.5 text-center';
 type PlotPoint = { run: number; value: number; key: string };
-type Series = { name: string; color: string; points: PlotPoint[]; shape?: 'circle' | 'diamond' };
+type Series = Marker & { name: string; points: PlotPoint[] };
 
 function RunPlot({ title, series, runCount, onSelect, density = false, observedGauge = false }: {
   title: string; series: Series[]; runCount: number; onSelect: (key: string) => void; density?: boolean; observedGauge?: boolean;
 }) {
   return (
-    <div role="img" aria-label={title} className="h-64 min-w-0">
-      <ResponsiveContainer>
-        <ScatterChart margin={{ top: 10, right: 12, bottom: 18, left: 0 }}>
-          <CartesianGrid strokeDasharray="3 3" />
-          <XAxis type="number" dataKey="run" name="Run" allowDecimals={false} domain={[1, Math.max(2, runCount)]}
-            label={{ value: 'Run sequence', position: 'insideBottom', offset: -8 }} />
-          <YAxis type="number" dataKey="value" name={density ? 'Density (%)' : observedGauge ? 'Observed (%)' : 'Difference'}
-            domain={density || observedGauge ? [0, 100] : ['auto', 'auto']} width={50} />
-          <Tooltip />
-          <Legend verticalAlign="top" />
-          {!density && !observedGauge && <ReferenceLine y={0} stroke="#56635b" strokeDasharray="4 4" ifOverflow="extendDomain" />}
-          {series.map(item => <Scatter key={item.name} name={item.name} data={item.points}
-            fill={item.color} shape={item.shape ?? 'circle'} isAnimationActive={false} cursor="pointer"
-            onClick={(point: { payload: PlotPoint }) => onSelect(point.payload.key)} />)}
-        </ScatterChart>
-      </ResponsiveContainer>
+    <div className="min-w-0">
+      <ul aria-label={`${title} legend`} className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+        {series.map(({ name, color, shape }) => <li key={name} className="flex min-w-0 items-center gap-1.5">
+          <Surface width={18} height={18} className="shrink-0" aria-hidden="true">
+            <Symbols type={shape} cx={9} cy={9} size={75} fill={color} />
+          </Surface>
+          <span>{name}</span>
+        </li>)}
+      </ul>
+      <div role="img" aria-label={title} className="h-64 min-w-0">
+        <ResponsiveContainer>
+          <ScatterChart margin={{ top: 10, right: 12, bottom: 18, left: 0 }}>
+            <CartesianGrid strokeDasharray="3 3" />
+            <XAxis type="number" dataKey="run" name="Run" allowDecimals={false} domain={[1, Math.max(2, runCount)]}
+              label={{ value: 'Run sequence', position: 'insideBottom', offset: -8 }} />
+            <YAxis type="number" dataKey="value" name={density ? 'Density (%)' : observedGauge ? 'Observed (%)' : 'Difference'}
+              domain={density || observedGauge ? [0, 100] : ['auto', 'auto']} width={50} />
+            <Tooltip />
+            {!density && !observedGauge && <ReferenceLine y={0} stroke="#56635b" strokeDasharray="4 4" ifOverflow="extendDomain" />}
+            {series.map(item => <Scatter key={item.name} name={item.name} data={item.points}
+              fill={item.color} shape={item.shape} isAnimationActive={false} cursor="pointer"
+              onClick={(point: { payload: PlotPoint }) => onSelect(point.payload.key)} />)}
+          </ScatterChart>
+        </ResponsiveContainer>
+      </div>
     </div>
   );
 }
@@ -84,15 +103,15 @@ function RunCharts() {
     approved: row.attempt.comparison?.referenceApproved === true,
     gate: chartGate(row.attempt),
   }));
-  const densitySeries = caseIds.map((id, i) => ({
+  const densitySeries = caseIds.map(id => ({
     name: caseNames[id],
-    color: caseColors[i],
+    ...caseMarkers[id],
     points: points.flatMap(p => p.attempt.case_id === id && p.density ? [{ run: p.run, value: p.density.percent, key: p.key }] : []),
   })).filter(series => series.points.length);
   const factCategories = [
-    { name: 'Approved match', color: '#16705a', match: true },
-    { name: 'Approved mismatch', color: '#b92d46', match: false, shape: 'diamond' as const },
-    { name: 'Candidate comparison', color: '#606b80', match: null },
+    { name: 'Approved match', ...approvedMatch, match: true },
+    { name: 'Approved mismatch', ...approvedMismatch, match: false },
+    { name: 'Candidate comparison', ...candidateComparison, match: null },
   ];
   const factSeries = factCategories.map(({ match, ...style }) => ({
     ...style,
@@ -111,8 +130,10 @@ function RunCharts() {
     const series = gaugeSeries.find(item => item.name === name);
     const point = { run: p.run, value: gaugeValue, key: p.key };
     if (series) series.points.push(point);
-    else gaugeSeries.push({ name, color: differs ? '#b92d46' : showGaugeDifference ? '#16705a'
-      : caseColors[caseIds.indexOf(p.attempt.case_id)], points: [point], shape: differs ? 'diamond' : 'circle' });
+    else {
+      const marker = showGaugeDifference ? (differs ? approvedMismatch : approvedMatch) : caseMarkers[p.attempt.case_id];
+      gaugeSeries.push({ name, ...marker, points: [point] });
+    }
   }
   const approvedGates = points.flatMap(p => p.gate?.approved ? [p.gate] : []);
   const critical = points.filter(p => p.attempt.comparison?.referenceApproved
@@ -206,7 +227,7 @@ function RunCharts() {
               <th scope="row" className={gateCells}>{expected}</th>
               {chartGates.map(observed => {
                 const count = approvedGates.filter(gate => gate.expected === expected && gate.observed === observed).length;
-                return <td key={observed} className={`${gateCells} ${count && expected !== observed ? 'bg-rose-100 font-bold text-rose-800' : ''}`}>{count}</td>;
+                return <td key={observed} className={`${gateCells} ${count > 0 ? (expected === observed ? 'bg-finops-sage' : 'bg-rose-100 font-bold text-rose-800') : ''}`}>{count}</td>;
               })}
             </tr>)}</tbody>
           </table>}
