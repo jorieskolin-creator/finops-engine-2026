@@ -267,10 +267,22 @@ try {
   assert.equal(claims.filter(Boolean).length, 1, 'Concurrent Next requests cannot start two paid attempts');
   const first = claims.find(Boolean);
   const compare = { referenceSha256: 'a'.repeat(64), checks: [] };
+  const conflictingComparison = { ...compare, checks: [{ matches: false }] };
+  assert.equal(await suites.stageComparison(suiteId, first.ordinal, first.run_id, compare), false);
+  await repository.db.query("UPDATE runs SET state='ready_for_delivery' WHERE run_id=$1", [first.run_id]);
+  assert.equal(await suites.stageComparison(suiteId, first.ordinal, first.run_id, compare), true);
+  assert.equal(await suites.stageComparison(suiteId, first.ordinal, first.run_id, compare), true);
+  assert.equal(await suites.stageComparison(suiteId, first.ordinal, first.run_id, conflictingComparison), false);
+  assert.deepEqual(await suites.deliveryComparison(suiteId, first.ordinal, first.run_id), compare);
+  assert.equal((await suites.read(suiteId)).attempts[0].comparison, null, 'Staged results are not published');
+  assert.equal(Object.hasOwn((await suites.read(suiteId)).attempts[0], 'pending_comparison'), false);
   assert.equal(await suites.finish(suiteId, first.ordinal, first.run_id, compare), false, 'Cleanup is required before delivery');
   // This test isolates suite transition rules. Other cases above exercise the cleanup worker and lifecycle.
   await repository.db.query("UPDATE runs SET state='completed',cleanup_status='verified' WHERE run_id=$1", [first.run_id]);
+  assert.equal(await suites.finish(suiteId, first.ordinal, first.run_id, conflictingComparison), false);
   assert.equal(await suites.finish(suiteId, first.ordinal, first.run_id, compare), true);
+  assert.deepEqual(await suites.deliveryComparison(suiteId, first.ordinal, first.run_id), compare);
+  assert.equal((await repository.db.query('SELECT pending_comparison FROM golden_standard_attempts WHERE run_id=$1', [first.run_id])).rows[0].pending_comparison, null);
   assert.equal(await suites.review(suiteId, first.ordinal, first.run_id, 'wrong', { diagnosis: 'Supported' }), false);
   assert.equal(await suites.review(suiteId, first.ordinal, first.run_id, compare.referenceSha256, { diagnosis: 'Supported' }), true);
   assert.equal((await suites.read(suiteId)).attempts[0].comparison.usage.calls, 0);
@@ -285,8 +297,11 @@ try {
   assert.deepEqual(failedAttempt.cleanupRunIds, [second.run_id]);
   const third = await suites.next(suiteId, config.routingHash, config.build);
   assert.equal(third.ordinal, 2);
+  await repository.db.query("UPDATE runs SET state='ready_for_delivery' WHERE run_id=$1", [third.run_id]);
+  assert.equal(await suites.stageComparison(suiteId, third.ordinal, third.run_id, compare), true);
   assert.deepEqual(await suites.cancel(suiteId), [second.run_id, third.run_id]);
   assert.equal((await repository.getRun(third.run_id)).state, 'deletion_requested');
+  assert.equal((await repository.db.query('SELECT pending_comparison FROM golden_standard_attempts WHERE run_id=$1', [third.run_id])).rows[0].pending_comparison, null);
   await lifecycle.transition(second.run_id, 'deletion_requested');
   await lifecycle.transition(third.run_id, 'deletion_requested');
   assert.equal(await suites.next(suiteId, config.routingHash, config.build), null);
