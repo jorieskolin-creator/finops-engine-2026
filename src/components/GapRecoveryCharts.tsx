@@ -111,7 +111,7 @@ function RecoveryHistory({ cohort }: { cohort: RecoveryCohort }) {
             <ResponsiveContainer><BarChart data={points} margin={{ top: 10, right: 8, left: -24, bottom: 4 }}>
               <CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="sequence" /><YAxis allowDecimals={false} />
               <Tooltip labelFormatter={label => `Run ${label}`} />
-              <Bar name="Analyzer triggers" dataKey="triggers" fill="#365989" isAnimationActive={false} />
+              <Bar name="Analyzer triggers" dataKey="triggers" fill="#63399b" isAnimationActive={false} />
             </BarChart></ResponsiveContainer>
           </div>
         </section>
@@ -122,8 +122,8 @@ function RecoveryHistory({ cohort }: { cohort: RecoveryCohort }) {
             <ResponsiveContainer><BarChart data={points} margin={{ top: 10, right: 8, left: -24, bottom: 4 }}>
               <CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="sequence" /><YAxis allowDecimals={false} />
               <Tooltip labelFormatter={label => `Run ${label}`} /><Legend />
-              <Bar name="AI" dataKey="ai" stackId="admitted" fill="#16705a" isAnimationActive={false} />
-              <Bar name="Local fallback" dataKey="fallback" stackId="admitted" fill="#ad661f" isAnimationActive={false} />
+              <Bar name="AI" dataKey="ai" stackId="admitted" fill="#075d9f" isAnimationActive={false} />
+              <Bar name="Local fallback" dataKey="fallback" stackId="admitted" fill="#8a5100" isAnimationActive={false} />
             </BarChart></ResponsiveContainer>
           </div>
         </section>
