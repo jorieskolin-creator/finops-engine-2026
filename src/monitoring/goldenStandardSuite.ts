@@ -18,6 +18,52 @@ interface Usage {
   calls: number;
   models: string[];
 }
+export const gaugeNames = {
+  corroboratedMaturity: 'Corroborated maturity',
+  observedMaturity: 'Observed maturity',
+  adjustedMaturity: 'Adjusted maturity',
+  assessmentResolution: 'Assessment resolution',
+  criterionEvidenceDensity: 'Criterion Evidence Density',
+  antipatternBurden: 'Anti-pattern burden',
+};
+export type GaugeMetric = keyof typeof gaugeNames;
+export type ReferenceDomain = 'A' | 'B' | 'C' | 'D' | 'E' | 'F';
+export type ReferenceGauge = {
+  domain: ReferenceDomain | 'all';
+  metric: GaugeMetric;
+  observed: number | null;
+  expected: { min: number; max: number } | null;
+  difference: number | null;
+  matches: boolean | null;
+};
+export type ReferenceFact = {
+  id: string;
+  factId: string;
+  label: string;
+  domains: ReferenceDomain[];
+  source: 'input_calculation';
+  unit: string;
+  precision: number;
+  expected: number | null;
+  observed: number | null;
+  difference: number | null;
+  matches: boolean | null;
+};
+export type ReferenceComparison = {
+  schemaVersion: 1;
+  measurementsVerified: boolean;
+  facts: ReferenceFact[];
+  gauges: ReferenceGauge[];
+  criteria: {
+    required: string[];
+    permitted: string[];
+    expectedUnassessed: string[];
+    missing: string[] | null;
+    unexpected: string[] | null;
+    unclassifiedResolved: string[] | null;
+    matches: boolean | null;
+  } | null;
+};
 export interface CompactComparison extends Comparison {
   kbHash: string | null;
   assessed: number;
@@ -37,6 +83,7 @@ export interface CompactComparison extends Comparison {
   falseGoOnExpectedBlock?: boolean;
   monitoring?: MonitoringObservation;
   serverVerified?: boolean;
+  referenceComparison?: ReferenceComparison;
 }
 export interface AttemptFailure {
   stage: 'input_download' | 'input_parse' | 'pipeline' | 'cleanup' | 'delivery';
@@ -96,11 +143,15 @@ async function request<T>(path = '', init: RequestInit = {}): Promise<T> {
   return response.json();
 }
 export const loadSuiteHistory = () => request<Suite[]>();
-export type ChartAttempt = Omit<SuiteAttempt, 'cleanup_status' | 'summary' | 'review'>;
+export type ChartAttempt = Omit<SuiteAttempt, 'cleanup_status' | 'summary'>;
 export type ChartSuite = Pick<Suite, 'suite_id' | 'state' | 'configuration' | 'created_at'> & { attempts: ChartAttempt[] };
 export type ChartHistoryPage = { suites: ChartSuite[]; nextCursor: string | null };
 export const loadChartHistory = (before?: string) => request<ChartHistoryPage>(
   '?' + new URLSearchParams(before ? { view: 'charts', before } : { view: 'charts' }),
+);
+
+export const loadChartNarrative = (suiteId: string, ordinal: number) => request<{ narrative: DurableAttemptSummary['narrative'] | null }>(
+  '?' + new URLSearchParams({ view: 'report', suiteId, ordinal: String(ordinal) }),
 );
 
 export function suiteCommand<T>(action: string, suiteId: string, fields: Record<string, unknown> = {}) {
@@ -119,17 +170,28 @@ export type SuiteReport = Pick<ClearBlockResult, 'narrative' | 'summary' | 'comp
   shortSummary?: Omit<DurableAttemptSummary, 'narrative'>;
 };
 
+function approvedReferenceMatches(comparison: CompactComparison) {
+  const reference = comparison.referenceComparison;
+  if (!comparison.referenceApproved || !reference) return [];
+  return [
+    ...(reference.criteria ? [reference.criteria.matches] : []),
+    ...reference.gauges.filter(gauge => gauge.expected).map(gauge => gauge.matches),
+  ];
+}
+
 export function attemptStatus(attempt: SuiteAttempt): string {
   if (attempt.state === 'queued') return 'Queued';
   if (attempt.state === 'running') return 'Running';
   const comparison = attempt.comparison;
   if (attempt.state !== 'delivered' || !comparison) return 'Incomplete';
   const judgments = comparison.checkIds.map(id => attempt.review?.dispositions[id]);
+  const referenceChecks = approvedReferenceMatches(comparison);
   if (comparison.falseGoOnExpectedBlock
+    || referenceChecks.includes(false)
     || comparison.checks.some(check => check.matches === false)
     || judgments.some(value => value === 'Missing' || value === 'Contradicted')) return 'Fail';
   return comparison.referenceApproved && comparison.kbHash && comparison.serverVerified !== false
-    && comparison.checks.every(check => check.matches === true) && judgments.length
+    && comparison.checks.every(check => check.matches === true) && referenceChecks.every(match => match === true) && judgments.length
     && judgments.every(value => value === 'Supported') ? 'Pass' : 'Review';
 }
 
@@ -183,6 +245,7 @@ export function repeatability(history: Suite[], selected: Suite, current: SuiteA
     matched: matches.filter(attempt => {
       const result = attempt.comparison!;
       return result.checks.every(check => check.matches === true)
+        && approvedReferenceMatches(result).every(match => match === true)
         && result.checkIds.every(id => attempt.review?.dispositions[id] === 'Supported');
     }).length,
   };

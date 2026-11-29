@@ -1,4 +1,4 @@
-import type { ChartAttempt, ChartSuite } from './goldenStandardSuite';
+import type { ChartAttempt, ChartSuite, GaugeMetric, ReferenceGauge } from './goldenStandardSuite';
 
 export const chartDomains = ['A', 'B', 'C', 'D', 'E', 'F'] as const;
 export type ChartDomain = typeof chartDomains[number];
@@ -30,7 +30,7 @@ export function chartDensity(attempt: ChartAttempt, domain: ChartDomain | 'all')
   return { denominator, count, percent: Math.round(count * 1000 / denominator) / 10, resolved };
 }
 
-export const factDomains: Readonly<Record<string, readonly ChartDomain[]>> = {
+const factDomains: Readonly<Record<string, readonly ChartDomain[]>> = {
   'Billed cost in the supplied sample': ['A'],
   'Billing rows': ['A'],
   'Estimated backlog opportunities': ['B'],
@@ -50,15 +50,49 @@ function numericFact(value: unknown) {
   return null;
 }
 
+export function availableChartFacts(attempt: ChartAttempt, domain: ChartDomain | 'all') {
+  if (attempt.state !== 'delivered' || !attempt.comparison) return [];
+  const facts = attempt.comparison.referenceComparison?.facts;
+  if (facts) return facts.filter(fact => domain === 'all' || fact.domains.includes(domain)).map(fact => fact.label);
+  return attempt.comparison.checks.flatMap(({ label }) =>
+    Object.prototype.hasOwnProperty.call(factDomains, label) && (domain === 'all' || factDomains[label].includes(domain))
+      ? [label] : []);
+}
+
 export function chartFact(attempt: ChartAttempt, label: string) {
-  if (attempt.state !== 'delivered' || !Object.prototype.hasOwnProperty.call(factDomains, label)) return null;
+  if (attempt.state !== 'delivered') return null;
+  const referenceFact = attempt.comparison?.referenceComparison?.facts.find(entry => entry.label === label);
+  if (referenceFact) return { ...referenceFact, review: attempt.review?.dispositions[referenceFact.factId] ?? null };
+  if (!Object.prototype.hasOwnProperty.call(factDomains, label)) return null;
   const check = attempt.comparison?.checks.find(entry => entry.label === label);
   if (!check) return null;
   const expected = numericFact(check.expected);
   const observed = numericFact(check.observed);
   const difference = expected === null || observed === null
     ? null : Number((observed - expected).toPrecision(12));
-  return { expected, observed, difference, matches: check.matches };
+  return { expected, observed, difference, matches: check.matches, unit: null, precision: null, review: null };
+}
+
+export function chartGauge(attempt: ChartAttempt, domain: ChartDomain | 'all', metric: GaugeMetric): ReferenceGauge | null {
+  if (attempt.state !== 'delivered' || !attempt.comparison) return null;
+  const { referenceComparison, monitoring } = attempt.comparison;
+  const gauge = referenceComparison?.gauges.find(gauge => gauge.domain === domain && gauge.metric === metric);
+  if (gauge?.observed != null || gauge?.expected) return gauge;
+  if (domain !== 'all' || !monitoring) return null;
+  const observed = monitoring[metric] ?? null;
+  return { domain, metric, observed, expected: null, difference: null, matches: null };
+}
+
+export function criterionChanges(attempt: ChartAttempt, domain: ChartDomain | 'all') {
+  const criteria = attempt.comparison?.referenceComparison?.criteria;
+  if (!criteria) return null;
+  const inDomain = (id: string) => domain === 'all' || id.split('.')[1][0] === domain;
+  if (![...criteria.required, ...criteria.permitted, ...criteria.expectedUnassessed].some(inDomain)) return null;
+  return {
+    missing: criteria.missing?.filter(inDomain) ?? null,
+    unexpected: criteria.unexpected?.filter(inDomain) ?? null,
+    unclassified: criteria.unclassifiedResolved?.filter(inDomain) ?? null,
+  };
 }
 
 export function chartGate(attempt: ChartAttempt) {
