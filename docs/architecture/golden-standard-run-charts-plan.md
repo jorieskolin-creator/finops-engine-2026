@@ -23,6 +23,33 @@ Use about 25 comparable completed observations per case and configuration as an 
 
 Accept when a missing required criterion and an unexpected criterion are both visible in a run whose total count stayed the same, and when candidate or missing expectations cannot be counted as approved matches.
 
+### Reference-card format
+
+Keep the existing card approval and package manifest. Publish a new private reference-card version and update its SHA-256 pin in `lib/goldenStandardCases.js` when the case owner approves the new expectations. Existing cards can omit `monitoring_expectations` and continue to support the original checks.
+
+The following values illustrate the format. The case owner supplies the actual expected criteria and thresholds.
+
+```json
+{
+  "schemaVersion": 1,
+  "criteria": {
+    "required": ["maturity.A1"],
+    "permitted": ["maturity.A2"],
+    "expectedUnassessed": ["antipattern.F5"]
+  },
+  "gauges": [
+    { "metric": "adjustedMaturity", "domain": "all", "min": 55, "max": 65 },
+    { "metric": "assessmentResolution", "domain": "F", "min": 20, "max": 30 }
+  ]
+}
+```
+
+Place that object under `monitoring_expectations`. Set `criteria` to `null` if there is no criterion expectation. Leave `gauges` empty if there are no gauge ranges. The lists are disjoint. A resolved ID outside all three lists is reported as outside the reference coverage. The bounds are inclusive. To specify an exact gauge target, set `min` and `max` to the same value.
+
+Supported gauge IDs are `corroboratedMaturity`, `observedMaturity`, `adjustedMaturity`, `assessmentResolution`, `criterionEvidenceDensity` and `antipatternBurden`. Anti-pattern burden is available for the whole assessment. The remaining gauges support domains A–F as well. Gauge differences are signed percentage points to the nearest range boundary, with zero for an observation inside the range. These ranges express reference tolerances.
+
+Numeric facts continue to use each case card’s `facts[].local_numeric_expectation`. The application attaches reviewed fact IDs and field keys, domains, precision, and the input-calculation source. The delivered-report judgment is loaded by fact ID, and the run detail provides the stored excerpts for inspection. Criterion and gauge observations are derived from the final-report checkpoint. Historical attempts retain their original reference identity and comparison data.
+
 ## 3. Monitor AI Gap Analyzer recovery
 
 Implement in two tasks. The counter contract can be started independently of reference-card approval. Verified criterion recovery depends on criterion-level comparison in increment 2.

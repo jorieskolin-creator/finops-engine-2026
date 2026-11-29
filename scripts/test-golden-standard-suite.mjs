@@ -3,6 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { transform } from 'esbuild';
 import { issueCookie } from '../lib/auth.js';
+import { compareMeasurements, readMonitoringExpectations, readReportMeasurements } from '../lib/goldenStandardReferenceComparison.js';
+import { compareSuiteCase } from '../lib/goldenStandardSuiteComparison.js';
 import { cases } from '../lib/goldenStandardCases.js';
 import { goldenStandardSuiteHandler } from '../api/golden-standard-suite.js';
 
@@ -26,6 +28,9 @@ const card = {
 };
 let active;
 const store = {
+  async chartNarrative(id, ordinal) {
+    return id === suiteId && ordinal === 0 ? { narrative: { diagnosis: ['A stored excerpt.'] } } : null;
+  },
   async chartHistory(before) {
     return { suites: [], nextCursor: before };
   },
@@ -86,6 +91,11 @@ assert.equal((await request('GET', null, { query: { view: 'charts', before: 'inv
 assert.equal((await request('GET', null, { query: { view: 'charts', caseId } })).statusCode, 400);
 assert.deepEqual((await request('GET', null, { query: { view: 'charts' } })).body, { suites: [], nextCursor: null });
 assert.deepEqual((await request('GET', null, { query: { view: 'charts', before: suiteId } })).body, { suites: [], nextCursor: suiteId });
+const reportQuery = { view: 'report', suiteId, ordinal: '0' };
+assert.equal((await request('GET', null, { query: reportQuery, authorized: false })).statusCode, 401);
+assert.equal((await request('GET', null, { query: { ...reportQuery, ordinal: '15' } })).statusCode, 400);
+assert.equal((await request('GET', null, { query: { ...reportQuery, ordinal: '1' } })).statusCode, 404);
+assert.deepEqual((await request('GET', null, { query: reportQuery })).body, { narrative: { diagnosis: ['A stored excerpt.'] } });
 const metadata = await request('GET', null, { query: { caseId } });
 assert.ok(metadata.body.files.length);
 assert.doesNotMatch(JSON.stringify(metadata.body), /Private card expectation/);
@@ -150,6 +160,42 @@ assert.equal(failRes.statusCode, 200);
 assert.equal(active.attempts[0].failure.code, 'GOLDEN_STANDARD_BLOB_NOT_FOUND');
 assert.deepEqual(recorded.at(-1), { id: runId, target: 'deletion_requested' });
 
+const expectedCriteria = {
+  required: ['maturity.A1'], permitted: ['maturity.A2'], expectedUnassessed: ['antipattern.F5'],
+};
+const v2Card = {
+  ...card, reference_version: 'v2', status: 'approved', counts_toward_suite_pass: true, approval: { reviewer: 'Example' },
+  monitoring_expectations: {
+    schemaVersion: 1, criteria: expectedCriteria, gauges: [
+      { domain: 'all', metric: 'adjustedMaturity', min: 56, max: 60 },
+      { domain: 'F', metric: 'assessmentResolution', min: 18, max: 21 },
+      { domain: 'E', metric: 'adjustedMaturity', min: 10, max: 50 },
+    ],
+  },
+};
+const criteriaLedger = ['maturity', 'antipattern'].flatMap(stream => Array.from('ABCDEF').flatMap(domain_id =>
+  [1, 2, 3, 4, 5].map(index => ({ stream, domain_id, criterion_id: domain_id + index }))));
+criteriaLedger.forEach((record, index) => { record.state = (index > 0 && index <= 30) || index === 59 ? 'RESOLVED' : 'UNKNOWN'; });
+assert.throws(() => readMonitoringExpectations({ monitoring_expectations: { ...v2Card.monitoring_expectations, schemaVersion: 2 } }), /GOLDEN_STANDARD_INTEGRITY/);
+assert.throws(() => readMonitoringExpectations({ monitoring_expectations: { ...v2Card.monitoring_expectations, criteria: {
+  ...expectedCriteria, expectedUnassessed: ['maturity.A1'],
+} } }), /GOLDEN_STANDARD_INTEGRITY/);
+assert.throws(() => readMonitoringExpectations({ monitoring_expectations: { ...v2Card.monitoring_expectations, gauges: [
+  { domain: 'F', metric: 'adjustedMaturity', min: 40, max: 30 },
+] } }), /GOLDEN_STANDARD_INTEGRITY/);
+assert.equal(compareMeasurements(v2Card.monitoring_expectations).criteria.matches, null);
+assert.equal(readReportMeasurements({ phase_2_validation: { resolution_maturity: { criterion_resolutions: criteriaLedger.slice(0, 30) } } }, 31).resolvedCriteria, null);
+const typed = compareSuiteCase(caseId, v2Card, cases[caseId].reference.sha256, observation).compact;
+assert.deepEqual(typed.referenceComparison.facts.find(entry => entry.factId === 'scoped-ai-unit-cost' && entry.unit === 'EUR/task'), {
+  id: 'scoped-ai-unit-cost.per_completed_task', factId: 'scoped-ai-unit-cost', label: 'Workflow cost per completed task (EUR)',
+  domains: ['F'], unit: 'EUR/task', precision: 6, source: 'input_calculation', expected: 0.008, observed: 0.008, difference: 0, matches: true,
+});
+const missingFact = structuredClone(v2Card);
+delete missingFact.facts[0].local_numeric_expectation.approved_monthly;
+const missingComparison = compareSuiteCase(caseId, missingFact, cases[caseId].reference.sha256, observation).compact;
+assert.equal(missingComparison.referenceComparison.facts[0].expected, null);
+assert.equal(missingComparison.referenceComparison.facts[0].matches, null);
+
 // Server-side final_report checkpoint verification binds the comparison to pinned inputs and run outputs.
 {
   let acknowledged = false;
@@ -165,7 +211,8 @@ assert.deepEqual(recorded.at(-1), { id: runId, target: 'deletion_requested' });
       },
       phase_2_validation: {
         assessment_sufficiency: { decision: 'PASS' },
-        metrics: { maturity_assessed_count: 20, antipattern_assessed_count: 11 },
+        metrics: { maturity_assessed_count: 20, antipattern_assessed_count: 11, adjusted_maturity: 52 },
+        resolution_maturity: { criterion_resolutions: criteriaLedger, domains: [{ domain_id: 'F', resolution: 20 }] },
       },
       phase_3_strategy: { planning_decision: { decision: 'CONDITIONAL_GO' } },
       quality_gate: { decision: 'WARN' },
@@ -216,7 +263,7 @@ assert.deepEqual(recorded.at(-1), { id: runId, target: 'deletion_requested' });
     readRouting: () => routing,
     readBuild: () => null,
     loadCase: () => ({
-      async loadReference() { return card; },
+      async loadReference() { return v2Card; },
       async loadInputs() { return [{ path: 'inputs/clear-go/01.csv', bytes: 2, sha256: 'fixture-hash' }]; },
     }),
   });
@@ -253,6 +300,15 @@ assert.deepEqual(recorded.at(-1), { id: runId, target: 'deletion_requested' });
   assert.equal(acknowledged, true);
   assert.equal(verifiedState.attempts[0].comparison.serverVerified, true);
 
+  const comparison = verifiedState.attempts[0].comparison.referenceComparison;
+  assert.equal(comparison.measurementsVerified, true);
+  assert.equal(verifiedState.attempts[0].comparison.assessed, 31);
+  assert.deepEqual(comparison.criteria.missing, ['maturity.A1']);
+  assert.deepEqual(comparison.criteria.unexpected, ['antipattern.F5']);
+  assert.equal(comparison.criteria.matches, false);
+  assert.equal(comparison.gauges.find(g => g.domain === 'all' && g.metric === 'adjustedMaturity').difference, -4);
+  assert.equal(comparison.gauges.find(g => g.domain === 'F' && g.metric === 'assessmentResolution').matches, true);
+  assert.equal(comparison.gauges.find(g => g.domain === 'E' && g.metric === 'adjustedMaturity').matches, null);
   // Idempotent retry after acknowledgeDelivery + cleanup must still return 200 with identical comparison.
   const retryRes = await callVerified({
     action: 'finish',
@@ -354,11 +410,19 @@ assert.equal(chartDensity(inconsistent, 'A'), null);
 const incomplete = { ...current, ordinal: 1, state: 'incomplete', started_at: '2026-11-28T10:02:00Z' };
 assert.equal(chartDensity(incomplete, 'all'), null);
 assert.equal(chartFact(incomplete, 'Billing rows'), null);
-assert.deepEqual(chartFact(current, 'Billed cost in the supplied sample'), { expected: 120, observed: 112, difference: -8, matches: false });
+assert.deepEqual(chartFact(current, 'Billed cost in the supplied sample'), { expected: 120, observed: 112, difference: -8, matches: false, unit: null, precision: null, review: null });
 assert.equal(chartFact(current, 'Workflow cost per completed task (EUR)').difference, 0.001);
 assert.equal(chartFact(current, 'Billing rows').difference, null);
 assert.deepEqual(chartGate(current), { expected: 'BLOCK', observed: 'GO', approved: false });
 const intendedOnly = { ...current, comparison: { ...current.comparison, checks: [], expectedDecisions: { qualityGate: 'BLOCK' } } };
 assert.equal(chartGate(intendedOnly), null);
 assert.deepEqual(runChartRows([{ suite_id: 'suite', attempts: [incomplete, current] }]).map(row => row.key), ['suite:0', 'suite:1']);
+const changedCriteria = structuredClone(passed.attempts[0]);
+changedCriteria.comparison.referenceComparison = { criteria: { matches: false }, gauges: [] };
+assert.equal(attemptStatus(changedCriteria), 'Fail');
+changedCriteria.comparison.referenceApproved = false;
+assert.equal(attemptStatus(changedCriteria), 'Review');
+changedCriteria.comparison.referenceApproved = true;
+changedCriteria.comparison.referenceComparison = { criteria: null, gauges: [{ expected: { min: 56, max: 60 }, matches: null }] };
+assert.equal(attemptStatus(changedCriteria), 'Review');
 console.log('Golden Standard suite comparison, privacy, cancellation and repeatability tests passed.');

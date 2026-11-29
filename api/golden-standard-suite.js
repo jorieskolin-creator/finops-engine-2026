@@ -8,6 +8,7 @@ import { resolveModelRouting } from '../lib/modelRoutingPolicy.js';
 import { RunLifecycleService } from '../lib/runLifecycleService.js';
 import { GoldenStandardSuiteRepository } from '../lib/goldenStandardSuiteRepository.js';
 import { compareSuiteCase, numericChecks } from '../lib/goldenStandardSuiteComparison.js';
+import { readReportMeasurements } from '../lib/goldenStandardReferenceComparison.js';
 import { workerOperationalLog } from '../lib/workerOperationalLog.js';
 
 const ids = Object.keys(cases);
@@ -141,7 +142,10 @@ async function verifyRunAgainstFinalReport({ repository, redis, runId, inputs, o
         || actualAssessed !== observation.assessed) {
         return { ok: false, reason: 'GOLDEN_STANDARD_OBSERVATION_MISMATCH' };
       }
-      return { ok: true, serverVerified: true, needsAcknowledge: true };
+      return {
+        ok: true, serverVerified: true, needsAcknowledge: true,
+        reportMeasurements: readReportMeasurements(result, actualAssessed),
+      };
     }
     return { ok: true, serverVerified: existingServerVerified, needsAcknowledge: true };
   }
@@ -183,6 +187,12 @@ export function goldenStandardSuiteHandler({
       if (req.method === 'GET' && query.view === 'charts') {
         if (!fields(query, ['view']) && (!fields(query, ['view', 'before']) || !uuid(query.before))) return invalid();
         return res.status(200).json(await store.chartHistory(query.before ?? null));
+      }
+      if (req.method === 'GET' && query.view === 'report') {
+        if (!fields(query, ['view', 'suiteId', 'ordinal']) || !uuid(query.suiteId)
+          || typeof query.ordinal !== 'string' || !/^(?:[0-9]|1[0-4])$/.test(query.ordinal)) return invalid();
+        const report = await store.chartNarrative(query.suiteId, Number(query.ordinal));
+        return report ? res.status(200).json(report) : res.status(404).json({ error: 'GOLDEN_STANDARD_NOT_FOUND' });
       }
       if (req.method === 'GET' && ids.includes(caseId)) {
         if (fields(query, ['caseId'])) {
@@ -298,15 +308,18 @@ export function goldenStandardSuiteHandler({
           });
           return conflict(verification.reason);
         }
+        const { compact, reviewCard } = compareSuiteCase(attempt.case_id, card, sha256, observation, {
+          serverVerified: verification.serverVerified,
+          reportMeasurements: verification.reportMeasurements,
+          storedReferenceComparison: attempt.comparison?.referenceComparison,
+          legacyDelivery: attempt.state === 'delivered' && !attempt.comparison?.referenceComparison,
+        });
         if (verification.needsAcknowledge && lifecycle?.acknowledgeDelivery) {
           const acknowledged = await lifecycle.acknowledgeDelivery(runId);
           if (acknowledged?.cleanup_status !== 'verified') {
             return res.status(503).json({ error: 'GOLDEN_STANDARD_UNAVAILABLE', reason: 'GOLDEN_STANDARD_CLEANUP_PENDING' });
           }
         }
-        const { compact, reviewCard } = compareSuiteCase(attempt.case_id, card, sha256, observation, {
-          serverVerified: verification.serverVerified,
-        });
         if (!await store.finish(suiteId, ordinal, runId, compact, sanitizedSummary)) return conflict();
         workerOperationalLog('info', 'golden_standard_event', {
           action: 'finish',
